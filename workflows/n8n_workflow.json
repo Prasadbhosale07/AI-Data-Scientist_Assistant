@@ -1,0 +1,181 @@
+{
+  "name": "AI Data Scientist Assistant Workflow",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "data-scientist-query",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "webhook-trigger",
+      "name": "Webhook Trigger",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [240, 300],
+      "notes": "Receives user questions from the Streamlit UI or external clients"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Validate and extract incoming request\nconst body = $input.first().json;\n\nif (!body.question) {\n  throw new Error('Missing required field: question');\n}\n\nconst payload = {\n  question: body.question,\n  session_id: body.session_id || 'default',\n  timestamp: new Date().toISOString(),\n  has_dataset: body.has_dataset || false\n};\n\nconsole.log(`[n8n] Incoming question: \"${payload.question}\"`);\nreturn [{ json: payload }];"
+      },
+      "id": "validate-request",
+      "name": "Validate & Parse Request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [460, 300],
+      "notes": "Validates the incoming request and extracts the question"
+    },
+    {
+      "parameters": {
+        "url": "=http://localhost:8001/analyze",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "question",
+              "value": "={{ $json.question }}"
+            },
+            {
+              "name": "session_id",
+              "value": "={{ $json.session_id }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "id": "call-langchain-api",
+      "name": "Call LangChain Python API",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [680, 300],
+      "notes": "Calls the Python FastAPI server which runs the LangChain+Ollama agent"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Log the interaction to console and prepare response\nconst response = $input.first().json;\nconst original = $('Validate & Parse Request').first().json;\n\nconsole.log(`[n8n] Question: \"${original.question}\"`);\nconsole.log(`[n8n] Tool used: ${response.tool_used || 'unknown'}`);\nconsole.log(`[n8n] Response length: ${(response.text_response || '').length} chars`);\n\nreturn [{ json: {\n  question: original.question,\n  session_id: original.session_id,\n  timestamp: original.timestamp,\n  response: response.text_response,\n  tool_used: response.tool_used,\n  route: response.route,\n  charts: response.charts,\n  logged_at: new Date().toISOString()\n}}];"
+      },
+      "id": "log-interaction",
+      "name": "Log & Enrich Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [900, 300],
+      "notes": "Logs the interaction and enriches the response data"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify($json) }}",
+        "options": {
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "name": "X-Powered-By",
+                "value": "n8n + LangChain + Ollama"
+              }
+            ]
+          }
+        }
+      },
+      "id": "respond-to-client",
+      "name": "Send Response",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [1120, 300],
+      "notes": "Returns the AI response back to the calling client"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Store interaction in a simple log (extend with DB if needed)\nconst data = $input.first().json;\n\n// In production, you could:\n// - Store to Google Sheets\n// - Push to Slack notification\n// - Save to database\n// - Trigger email alerts for certain question types\n\nconsole.log(`[AUDIT] ${data.logged_at} | Session: ${data.session_id} | Q: \"${data.question.substring(0, 60)}...\"`);\n\nreturn [{ json: { stored: true, timestamp: data.logged_at }}];"
+      },
+      "id": "audit-log",
+      "name": "Audit Logger (Optional)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [900, 480],
+      "notes": "Optional: Store interactions for audit trail, analytics, or notifications"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={\"error\": \"Analysis failed\", \"message\": \"{{ $json.message }}\", \"timestamp\": \"{{ new Date().toISOString() }}\"}",
+        "options": {
+          "responseCode": 500
+        }
+      },
+      "id": "error-handler",
+      "name": "Error Handler",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [680, 480],
+      "notes": "Handles errors and returns a proper error response"
+    }
+  ],
+  "connections": {
+    "Webhook Trigger": {
+      "main": [
+        [
+          {
+            "node": "Validate & Parse Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate & Parse Request": {
+      "main": [
+        [
+          {
+            "node": "Call LangChain Python API",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Call LangChain Python API": {
+      "main": [
+        [
+          {
+            "node": "Log & Enrich Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log & Enrich Response": {
+      "main": [
+        [
+          {
+            "node": "Send Response",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Audit Logger (Optional)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "meta": {
+    "description": "AI Data Scientist Assistant - n8n workflow for routing user questions through LangChain + Ollama",
+    "version": "1.0.0",
+    "author": "AI Data Scientist Assistant Project"
+  }
+}
